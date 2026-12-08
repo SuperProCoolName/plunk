@@ -1,0 +1,429 @@
+use serde_json::Value;
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+use tempfile::{Builder, TempPath};
+
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clip {
+    pub start: u64,
+    pub end: u64,
+}
+
+fn time(text: &str) -> Option<u64> {
+    let parts: Vec<_> = text.trim().split(':').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    let mut total = 0u64;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n = part.parse().ok()?;
+        if i > 0 && (part.len() != 2 || n >= 60) {
+            return None;
+        }
+        total = total.checked_mul(60)?.checked_add(n)?;
+    }
+    Some(total)
+}
+
+pub fn clip(start: &str, end: &str) -> Result<Option<Clip>> {
+    if start.trim().is_empty() && end.trim().is_empty() {
+        return Ok(None);
+    }
+    let bad = "Enter both times in seconds, M:SS or H:MM:SS.";
+    let start = time(start).ok_or(bad)?;
+    let end = time(end).ok_or(bad)?;
+    if end <= start {
+        return Err("End time must be after start time.".into());
+    }
+    Ok(Some(Clip { start, end }))
+}
+
+pub const QUALITIES: &[&str] = &["Best available", "Up to 1080p", "Up to 720p", "Audio (MP3)"];
+pub const BROWSERS: &[&str] = &["Signed out", "Firefox", "Chrome", "Edge", "Brave"];
+pub struct Request {
+    pub url: String,
+    pub folder: PathBuf,
+    pub quality: usize,
+    pub browser: usize,
+    pub clip: Option<Clip>,
+}
+
+pub fn default_folder() -> PathBuf {
+    directories::UserDirs::new()
+        .map(|u| {
+            u.download_dir()
+                .map(Path::to_owned)
+                .unwrap_or_else(|| u.home_dir().join("Downloads"))
+        })
+        .unwrap_or_else(|| PathBuf::from("Downloads"))
+}
+fn tool(name: &str) -> Option<PathBuf> {
+    let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
+    let tools_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("tools")));
+    let bundled = tools_dir
+        .into_iter()
+        .flat_map(|d| [d.join("pack-0.1.0").join(&filename), d.join(&filename)]);
+    bundled
+        .chain(
+            env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(&filename)),
+        )
+        .find(|p| p.is_file())
+}
+
+fn io_err(e: std::io::Error) -> String {
+    e.to_string()
+}
+
+fn quiet_command(path: &OsStr) -> Command {
+    let mut cmd = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd
+}
+
+fn execute(cmd: &mut Command, cancel: &AtomicBool, mut line: impl FnMut(&str)) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Cancelled.".into());
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(io_err)?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|s| {
+        let txout = tx.clone();
+        s.spawn(move || {
+            for row in BufReader::new(stdout).lines().map_while(|r| r.ok()) {
+                if txout.send((true, row)).is_err() {
+                    break;
+                }
+            }
+        });
+        s.spawn(move || {
+            for row in BufReader::new(stderr).lines().map_while(|r| r.ok()) {
+                if tx.send((false, row)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut last_error = String::new();
+        let mut stopped = false;
+        loop {
+            if cancel.load(Ordering::Acquire) && !stopped {
+                stopped = true;
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                #[cfg(windows)]
+                {
+                    let taskkill = PathBuf::from(
+                        env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()),
+                    )
+                    .join("System32/taskkill.exe");
+                    let _ = quiet_command(taskkill.as_os_str())
+                        .args(["/T", "/F", "/PID", &child.id().to_string()])
+                        .output();
+                }
+                let _ = child.kill();
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok((true, row)) => line(&row),
+                Ok((false, row)) if !row.trim().is_empty() => last_error = row,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                _ => {}
+            }
+        }
+        let status = child.wait().map_err(io_err)?;
+        if stopped || cancel.load(Ordering::Acquire) {
+            return Err("Cancelled.".into());
+        }
+        if !status.success() {
+            return Err(if last_error.is_empty() {
+                format!("yt-dlp exited with {status}.")
+            } else {
+                last_error
+            });
+        }
+        Ok(())
+    })
+}
+
+fn estimated_bytes(meta: &Value, clip: Option<Clip>, audio: bool) -> Option<u64> {
+    let duration = meta["duration"].as_f64().filter(|n| *n > 0.0);
+    let stream_bytes = |m: &Value| {
+        m["filesize"]
+            .as_f64()
+            .or_else(|| m["filesize_approx"].as_f64())
+            .or_else(|| Some(m["tbr"].as_f64()? * 125.0 * duration?))
+    };
+    let all = meta["requested_formats"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .and_then(|a| a.iter().map(stream_bytes).sum::<Option<f64>>())
+        .or_else(|| stream_bytes(meta))?;
+    let ratio = match clip {
+        Some(c) => ((c.end - c.start) as f64 / duration?).min(1.0),
+        None => 1.0,
+    };
+    let bytes = all * ratio;
+    let extra = if audio {
+        (clip.map(|c| (c.end - c.start) as f64).or(duration)?) * 40_000.0
+    } else if clip.is_some() || meta["requested_formats"].is_array() {
+        bytes
+    } else {
+        0.0
+    };
+    Some(((bytes + extra) * 1.10).ceil() as u64)
+}
+
+fn check_space(need: Option<u64>, free: u64) -> Result<()> {
+    if free == 0 {
+        return Err("The destination disk is full. Choose another folder.".into());
+    }
+    if let Some(need) = need.filter(|need| *need > free) {
+        return Err(format!(
+            "About {} MiB needed, {} MiB free. Choose another folder or lower quality.",
+            need.div_ceil(1048576),
+            free / 1048576
+        ));
+    }
+    Ok(())
+}
+
+fn selector(q: usize) -> Result<&'static str> {
+    match q {
+        0 => Ok("bv*+ba/b"),
+        1 => Ok("bv*[height<=1080]+ba/b[height<=?1080]"),
+        2 => Ok("bv*[height<=720]+ba/b[height<=?720]"),
+        3 => Ok("ba/b"),
+        _ => Err("Choose one of the listed qualities.".into()),
+    }
+}
+
+pub fn download(
+    req: &Request,
+    cancel: &AtomicBool,
+    mut report: impl FnMut(&str),
+) -> Result<PathBuf> {
+    let url = url::Url::parse(req.url.trim()).map_err(|_| "Paste a full video URL.")?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err("Paste an HTTP or HTTPS video URL.".into());
+    }
+    if req.folder.as_os_str().is_empty() {
+        return Err("Choose a destination folder.".into());
+    }
+    let browser = BROWSERS.get(req.browser).ok_or("Unknown browser.")?;
+    let quality = selector(req.quality)?;
+    let yt = tool("yt-dlp")
+        .ok_or("yt-dlp is missing. Run Setup tools.cmd next to Plunk, then retry.")?;
+    let ff = tool("ffmpeg")
+        .ok_or("FFmpeg is missing. Run Setup tools.cmd next to Plunk, then retry.")?;
+    fs::create_dir_all(&req.folder).map_err(io_err)?;
+    let folder = std::path::absolute(&req.folder).map_err(io_err)?;
+    let stage = Builder::new()
+        .prefix(".plunk-")
+        .tempdir_in(&folder)
+        .map_err(io_err)?;
+    let mut common: Vec<OsString> = [
+        "--ignore-config",
+        "--no-playlist",
+        "--no-warnings",
+        "--encoding",
+        "utf-8",
+        "--ffmpeg-location",
+    ]
+    .map(Into::into)
+    .to_vec();
+    common.push(ff.into());
+    if let Some(deno) = tool("deno") {
+        let mut arg = OsString::from("deno:");
+        arg.push(deno);
+        common.extend(["--js-runtimes".into(), arg]);
+    }
+    if req.browser != 0 {
+        common.extend([
+            "--cookies-from-browser".into(),
+            browser.to_lowercase().into(),
+        ]);
+    }
+    common.extend(["-f".into(), quality.into()]);
+    report("Reading video information…");
+    let mut probe = quiet_command(yt.as_os_str());
+    probe
+        .args(&common)
+        .args(["--dump-single-json", "--", url.as_str()]);
+    let mut raw = String::new();
+    execute(&mut probe, cancel, |s| raw.push_str(s))?;
+    let meta: Value =
+        serde_json::from_str(&raw).map_err(|_| "Could not read the video information.")?;
+    if meta["_type"] == "playlist" || meta["_type"] == "multi_video" {
+        return Err("Paste a link to one video.".into());
+    }
+    if let Some(c) = req.clip {
+        if meta["is_live"] == true {
+            return Err("Clipping requires a finished recording.".into());
+        }
+        if meta["duration"]
+            .as_f64()
+            .is_some_and(|d| d > 0. && c.end as f64 > d)
+        {
+            return Err("End time exceeds the video duration.".into());
+        }
+    }
+    if let Ok(free) = fs2::available_space(&folder) {
+        check_space(estimated_bytes(&meta, req.clip, req.quality == 3), free)?;
+    }
+    let cached = stage.path().join("source.info.json");
+    fs::write(&cached, raw).map_err(io_err)?;
+    let kind = if req.quality == 3 { "audio" } else { "video" };
+    let suffix = req
+        .clip
+        .map(|c| format!(" [{}s-{}s]", c.start, c.end))
+        .unwrap_or_default();
+    let template = format!("%(title).70s [%(id).32s]{suffix} [%(format_id).40s-{kind}].%(ext)s");
+    let mut cmd = quiet_command(yt.as_os_str());
+    cmd.current_dir(stage.path())
+        .args(&common)
+        .arg("--load-info-json")
+        .arg(&cached)
+        .args([
+            "--windows-filenames",
+            "--concurrent-fragments",
+            "4",
+            "--no-simulate",
+            "--newline",
+            "--progress",
+            "--progress-delta",
+            "0.5",
+            "--progress-template",
+            "download:PLUNK_PROGRESS %(progress._percent_str)s",
+            "--print",
+            "after_move:PLUNK_FILE %(filepath)s",
+            "-o",
+            &template,
+        ]);
+    if req.quality == 3 {
+        cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "0"]);
+    } else {
+        cmd.args(["--merge-output-format", "mp4"]);
+    }
+    if let Some(c) = req.clip {
+        cmd.args([
+            "--download-sections",
+            &format!("*{}-{}", c.start, c.end),
+            "--force-keyframes-at-cuts",
+        ]);
+    }
+    let mut finished = None;
+    report(if req.clip.is_some() {
+        "Saving clip…"
+    } else {
+        "Downloading…"
+    });
+    execute(&mut cmd, cancel, |s| {
+        if let Some(path) = s.strip_prefix("PLUNK_FILE ") {
+            finished = Some(PathBuf::from(path));
+        }
+        if let Some(percent) = s.strip_prefix("PLUNK_PROGRESS ") {
+            let pct = percent.trim();
+            if pct.ends_with('%') {
+                report(&format!("Downloading {pct}"));
+            }
+        }
+    })?;
+    let name = finished
+        .as_deref()
+        .and_then(Path::file_name)
+        .ok_or("No finished file was reported.")?;
+    let file = stage.path().join(name);
+    if !file.is_file() || file.metadata().map_err(io_err)?.len() == 0 {
+        return Err("The finished file is missing or empty.".into());
+    }
+    let target = folder.join(name);
+    let tmp = TempPath::try_from_path(file).map_err(io_err)?;
+    tmp.persist_noclobber(&target).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("The file already exists: {}", target.display())
+        } else {
+            e.error.to_string()
+        }
+    })?;
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ranges() {
+        assert_eq!(
+            clip("1:20:00", "82:30").unwrap(),
+            Some(Clip {
+                start: 4800,
+                end: 4950
+            })
+        );
+        assert_eq!(clip("", "").unwrap(), None);
+        for (a, b) in [
+            ("2", "1"),
+            ("", "1"),
+            ("0", "2:60"),
+            ("-1", "20"),
+            ("10", "10"),
+        ] {
+            assert!(clip(a, b).is_err())
+        }
+    }
+    #[test]
+    fn low_disk_space() {
+        assert!(
+            check_space(Some(8_000_000), 1_000_000)
+                .unwrap_err()
+                .contains("8 MiB needed")
+        );
+        assert!(check_space(None, 0).is_err());
+        assert!(check_space(None, 1_000_000).is_ok());
+        assert!(check_space(Some(100), 100).is_ok());
+    }
+    #[test]
+    fn space_for_selected_clip_and_merge() {
+        let meta = serde_json::json!({"duration":100,"requested_formats":[{"filesize":90000000},{"filesize":10000000}]});
+        let bytes = estimated_bytes(&meta, Some(Clip { start: 40, end: 50 }), false).unwrap();
+        assert!((22_000_000..=22_000_001).contains(&bytes));
+        assert_eq!(estimated_bytes(&Value::Null, None, false), None);
+    }
+}

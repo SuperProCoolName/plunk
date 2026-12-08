@@ -1,0 +1,44 @@
+# Plunk
+
+Plunk saves a video, a timed clip or an MP3 to a folder on your computer. The Windows window and command-line program share the same Rust download code. Both use yt-dlp for site support, FFmpeg for media processing and Deno for YouTube extraction.
+
+## Run on Windows
+
+1. Extract the Windows x64 ZIP to a writable folder.
+2. Double-click **Setup tools.cmd** while connected to the internet. This downloads checksum-verified tools into the application folder. Once setup finishes you can move the whole folder together.
+3. Open **plunk.exe**, paste a link and choose the destination and quality.
+4. To save a clip, enter **Start time** and **End time**. For example, enter `1:20:00` and `1:22:30` to save two minutes and thirty seconds. Both fields accept seconds, minutes and seconds, or hours, minutes and seconds. Leave both empty for the full video.
+5. Click **Download**, then **Open folder** to find the result.
+
+The default mode is signed out. For a video you can watch only when signed in, choose the browser containing that session. Cookie access depends on the browser and its operating-system protections.
+
+## Command line
+
+From the extracted folder in PowerShell, replace the example URL with your video link.
+
+```powershell
+.\plunk-cli.exe --cut 1:20:00-1:22:30 --quality 1080 "https://example.com/video"
+.\plunk-cli.exe --quality mp3 --out "D:\Music" "https://example.com/video"
+.\plunk-cli.exe --help
+```
+
+Quality choices are best available, up to 1080p, up to 720p or MP3. The video format follows the source for a single stream. When video and audio need merging, Plunk requests MP4. Clip boundaries use FFmpeg re-encoding. Transfer size and seeking depend on the site and media format. Clips require a finished recording.
+
+## Files and disk space
+
+Before downloading, Plunk compares free space on the destination drive with the estimated peak usage of the selected tracks, clip length and processing files. It includes a 10% margin. Size and bitrate information can be incomplete. If an estimate is unavailable, the download can proceed and the drive can still fill up. Downloads use a temporary subfolder on the destination drive. Completion, cancellation and handled errors clean it up. Existing output files are preserved.
+
+## Build from source
+
+Install stable Rust with Cargo and a linker for your target. On Windows, the default Rust MSVC toolchain uses the Visual Studio C++ Build Tools.
+
+```powershell
+cargo test --locked
+cargo build --release --locked
+.\setup-tools.ps1 -Destination .\target\release\tools
+.\target\release\plunk.exe
+```
+
+On Linux the CLI can be built with `cargo build --release --locked --bin plunk-cli`. Provide yt-dlp, ffmpeg, ffprobe and Deno on PATH. The graphical interface uses native Windows controls.
+
+To assemble the Windows package, place the two release executables, both setup scripts and README together. The install script pins tool versions and hashes. Sources and release downloads are maintained by [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Gyan's FFmpeg builds](https://github.com/GyanD/codexffmpeg) and [Deno](https://github.com/denoland/deno). The Windows ZIP includes third-party notices for the Rust build.
