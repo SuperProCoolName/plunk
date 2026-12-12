@@ -7,11 +7,32 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const OPTIONS: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settings {
     pub folder: PathBuf,
     pub quality: usize,
     pub browser: usize,
+    pub theme: Theme,
 }
 
 impl Default for Settings {
@@ -20,6 +41,7 @@ impl Default for Settings {
             folder: default_folder(),
             quality: 0,
             browser: 0,
+            theme: Theme::System,
         }
     }
 }
@@ -49,10 +71,15 @@ impl Settings {
             .as_str()
             .and_then(|saved| BROWSERS.iter().position(|name| *name == saved))
             .unwrap_or(0);
+        let theme = Theme::OPTIONS
+            .into_iter()
+            .find(|theme| value["theme"] == theme.label())
+            .unwrap_or_default();
         Self {
             folder,
             quality,
             browser,
+            theme,
         }
     }
 
@@ -64,6 +91,7 @@ impl Settings {
             "folder": self.folder,
             "quality": QUALITIES.get(self.quality).unwrap_or(&QUALITIES[0]),
             "browser": BROWSERS.get(self.browser).unwrap_or(&BROWSERS[0]),
+            "theme": self.theme.label(),
         });
         serde_json::to_writer_pretty(&mut file, &value)?;
         writeln!(file)?;
@@ -85,11 +113,13 @@ mod tests {
             folder: dir.path().join("Загрузки"),
             quality: 2,
             browser: 1,
+            theme: Theme::Dark,
         };
         assert_eq!(Settings::load(&path), Settings::default());
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
         settings.browser = 0;
+        settings.theme = Theme::Light;
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
     }

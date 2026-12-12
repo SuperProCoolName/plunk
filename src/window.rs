@@ -1,7 +1,7 @@
 extern crate native_windows_gui as nwg;
 use native_windows_derive::NwgUi;
 use nwg::NativeUi;
-use plunk::{BROWSERS, FormatChoice, InspectError, QUALITIES, Request, Settings, Video};
+use plunk::{BROWSERS, FormatChoice, InspectError, QUALITIES, Request, Settings, Theme, Video};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -33,7 +33,8 @@ struct Job {
 
 #[derive(Default, NwgUi)]
 pub struct PlunkWindow {
-    #[nwg_control(size:(550,514), center:true, title:"Plunk", flags:"WINDOW|VISIBLE|MINIMIZE_BOX")]
+    appearance: RefCell<Option<crate::appearance::Appearance>>,
+    #[nwg_control(size:(550,568), center:true, title:"Plunk", flags:"WINDOW|VISIBLE|MINIMIZE_BOX")]
     #[nwg_events(OnInit:[PlunkWindow::init], OnWindowClose:[PlunkWindow::close])]
     window: nwg::Window,
     #[nwg_control(text:"Video link",position:(20,14),size:(508,20))]
@@ -94,6 +95,11 @@ pub struct PlunkWindow {
     #[nwg_control(text:"Retry with browser",position:(20,466),size:(190,32),enabled:false)]
     #[nwg_events(OnButtonClick:[PlunkWindow::retry_sign_in])]
     retry_button: nwg::Button,
+    #[nwg_control(text:"Theme",position:(345,515),size:(62,22))]
+    theme_label: nwg::Label,
+    #[nwg_control(position:(415,510),size:(115,26))]
+    #[nwg_events(OnComboxBoxSelection:[PlunkWindow::change_theme])]
+    theme: nwg::ComboBox<String>,
     #[nwg_resource(action:nwg::FileDialogAction::OpenDirectory)]
     chooser: nwg::FileDialog,
     #[nwg_control]
@@ -128,9 +134,51 @@ impl PlunkWindow {
             .set_collection(BROWSERS.iter().map(|s| s.to_string()).collect());
         self.browser.set_selection(Some(settings.browser));
         self.folder.set_text(&settings.folder.to_string_lossy());
+        self.theme.set_collection(
+            Theme::OPTIONS
+                .iter()
+                .map(|theme| theme.label().into())
+                .collect(),
+        );
+        self.theme.set_selection(
+            Theme::OPTIONS
+                .iter()
+                .position(|theme| *theme == settings.theme),
+        );
+        if let Ok(appearance) = crate::appearance::Appearance::bind(
+            &self.window,
+            &self.go,
+            &[
+                &self.paste_button,
+                &self.browse_button,
+                &self.go,
+                &self.cancel_button,
+                &self.update_button,
+                &self.open_button,
+                &self.retry_button,
+            ],
+            &[&self.url, &self.start, &self.end, &self.folder],
+        ) {
+            appearance.set(settings.theme);
+            *self.appearance.borrow_mut() = Some(appearance);
+        }
         *self.initial_settings.borrow_mut() = Some(settings);
         if plunk::ytdlp_check_due() {
             self.start_update(false);
+        }
+    }
+
+    fn selected_theme(&self) -> Theme {
+        self.theme
+            .selection()
+            .and_then(|index| Theme::OPTIONS.get(index))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn change_theme(&self) {
+        if let Some(appearance) = self.appearance.borrow().as_ref() {
+            appearance.set(self.selected_theme());
         }
     }
 
@@ -544,6 +592,7 @@ impl PlunkWindow {
                 self.quality.selection().unwrap_or(0)
             },
             browser: self.browser.selection().unwrap_or(0),
+            theme: self.selected_theme(),
         };
         if self.initial_settings.borrow().as_ref() != Some(&settings)
             && let Some(path) = Settings::path()
@@ -558,6 +607,7 @@ impl PlunkWindow {
                 ),
             );
         }
+        self.appearance.borrow_mut().take();
         nwg::stop_thread_dispatch();
     }
 }

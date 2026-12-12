@@ -20,6 +20,8 @@ The window keeps up to 50 distinct links from successful downloads in `%APPDATA%
 
 The format list estimates the size of the finished file, including the audio track and any time range you entered. Clip sizes can vary because FFmpeg re-encodes the video. A format shows **Size unknown** when Plunk lacks enough information to estimate it. Without FFmpeg, the list offers individual streams and marks video without sound and audio in its original format.
 
+Choose **System**, **Light**, or **Dark** in **Theme**. **System** follows the Windows app theme as it changes. Windows High Contrast takes priority, and Plunk remembers the selected theme when you close the window. Windows provides the appearance of its own dialogs.
+
 ## Command line
 
 From the extracted folder in PowerShell, replace the example URL with your video link.

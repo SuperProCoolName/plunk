@@ -16,7 +16,7 @@ use std::{
 use tempfile::{Builder, TempPath};
 
 mod settings;
-pub use settings::Settings;
+pub use settings::{Settings, Theme};
 mod formats;
 pub use formats::FormatChoice;
 mod history;
