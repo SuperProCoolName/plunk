@@ -19,6 +19,12 @@ enum JobEvent {
     Formats(Result<Video, String>),
     Saved(Result<PathBuf, String>),
 }
+struct UpdateJob {
+    cancel: Arc<AtomicBool>,
+    worker: thread::JoinHandle<()>,
+    result: mpsc::Receiver<Result<Option<String>, String>>,
+    manual: bool,
+}
 struct Job {
     cancel: Arc<AtomicBool>,
     worker: thread::JoinHandle<()>,
@@ -69,6 +75,9 @@ pub struct PlunkWindow {
     #[nwg_control(text:"Cancel",position:(160,306),size:(80,33),enabled:false)]
     #[nwg_events(OnButtonClick:[PlunkWindow::cancel])]
     cancel_button: nwg::Button,
+    #[nwg_control(text:"Update yt-dlp",position:(255,306),size:(145,33))]
+    #[nwg_events(OnButtonClick:[PlunkWindow::manual_update])]
+    update_button: nwg::Button,
     #[nwg_control(text:"Open folder",position:(415,306),size:(115,33),enabled:false)]
     #[nwg_events(OnButtonClick:[PlunkWindow::open])]
     open_button: nwg::Button,
@@ -79,7 +88,11 @@ pub struct PlunkWindow {
     #[nwg_control]
     #[nwg_events(OnNotice:[PlunkWindow::update])]
     notice: nwg::Notice,
+    #[nwg_control]
+    #[nwg_events(OnNotice:[PlunkWindow::update_finished])]
+    update_notice: nwg::Notice,
     job: RefCell<Option<Job>>,
+    update_job: RefCell<Option<UpdateJob>>,
     last: RefCell<Option<PathBuf>>,
     initial_settings: RefCell<Option<Settings>>,
     preferred: Cell<usize>,
@@ -101,6 +114,56 @@ impl PlunkWindow {
         self.browser.set_selection(Some(settings.browser));
         self.folder.set_text(&settings.folder.to_string_lossy());
         *self.initial_settings.borrow_mut() = Some(settings);
+        if plunk::ytdlp_check_due() {
+            self.start_update(false);
+        }
+    }
+    fn manual_update(&self) {
+        self.start_update(true);
+    }
+
+    fn start_update(&self, manual: bool) {
+        if self.update_job.borrow().is_some() {
+            return;
+        }
+        let (sender, result) = mpsc::channel();
+        let notice = self.update_notice.sender();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        self.update_button.set_enabled(false);
+        self.update_button.set_text("Checking yt-dlp…");
+        let worker = thread::spawn(move || {
+            let _ = sender.send(plunk::update_ytdlp(manual, &flag));
+            notice.notice();
+        });
+        *self.update_job.borrow_mut() = Some(UpdateJob {
+            cancel,
+            worker,
+            result,
+            manual,
+        });
+    }
+
+    fn update_finished(&self) {
+        let Some(job) = self.update_job.borrow_mut().take() else {
+            return;
+        };
+        let _ = job.worker.join();
+        self.update_button.set_enabled(true);
+        self.update_button.set_text("Update yt-dlp");
+        if job.manual {
+            match job.result.try_recv() {
+                Ok(Ok(Some(message))) => {
+                    nwg::modal_info_message(&self.window, "Update yt-dlp", &message)
+                }
+                Ok(Err(error)) => nwg::modal_error_message(&self.window, "Update yt-dlp", &error),
+                _ => nwg::modal_error_message(
+                    &self.window,
+                    "Update yt-dlp",
+                    "Could not check for updates. Try again.",
+                ),
+            };
+        }
     }
     fn browse(&self) {
         if self.chooser.run(Some(&self.window)) {
@@ -328,6 +391,10 @@ impl PlunkWindow {
         }
     }
     fn close(&self) {
+        if let Some(job) = self.update_job.borrow_mut().take() {
+            job.cancel.store(true, Ordering::Release);
+            let _ = job.worker.join();
+        }
         if let Some(j) = self.job.borrow_mut().take() {
             j.cancel.store(true, Ordering::Release);
             let _ = j.worker.join();

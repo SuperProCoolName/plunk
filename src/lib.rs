@@ -19,6 +19,8 @@ mod settings;
 pub use settings::Settings;
 mod formats;
 pub use formats::FormatChoice;
+mod update;
+pub use update::{update_ytdlp, ytdlp_check_due};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -79,11 +81,21 @@ pub fn default_folder() -> PathBuf {
         })
         .unwrap_or_else(|| PathBuf::from("Downloads"))
 }
+fn tools_dir() -> Option<PathBuf> {
+    env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("tools")))
+}
+
 fn tool(name: &str) -> Option<PathBuf> {
     let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
-    let tools_dir = env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("tools")));
+    let tools_dir = tools_dir();
+    if cfg!(all(windows, target_arch = "x86_64"))
+        && name == "yt-dlp"
+        && let Some(managed) = tools_dir.as_deref().and_then(update::managed_executable)
+    {
+        return Some(managed);
+    }
     let bundled = tools_dir
         .into_iter()
         .flat_map(|d| [d.join("pack-0.1.0").join(&filename), d.join(&filename)]);
@@ -178,7 +190,10 @@ fn execute(cmd: &mut Command, cancel: &AtomicBool, mut line: impl FnMut(&str)) -
         }
         if !status.success() {
             return Err(if last_error.is_empty() {
-                format!("yt-dlp exited with {status}.")
+                format!(
+                    "{} exited with {status}.",
+                    cmd.get_program().to_string_lossy()
+                )
             } else {
                 last_error
             });

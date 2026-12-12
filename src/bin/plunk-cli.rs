@@ -7,9 +7,17 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-const HELP: &str = "plunk-cli [--cut START-END] [--out FOLDER] [--quality best|1080|720|mp3] [--cookies firefox|chrome|edge|brave|none] URL";
+const HELP: &str = "plunk-cli [--cut START-END] [--out FOLDER] [--quality best|1080|720|mp3] [--cookies firefox|chrome|edge|brave|none] URL\nplunk-cli --update";
 fn run() -> Result<(), String> {
-    let mut args = env::args().skip(1);
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if args == ["--update"] {
+        let cancel = cancel_on_interrupt()?;
+        if let Some(message) = plunk::update_ytdlp(true, &cancel)? {
+            println!("{message}");
+        }
+        return Ok(());
+    }
+    let mut args = args.into_iter();
     let mut url = None;
     let mut folder = plunk::default_folder();
     let mut clip = None;
@@ -59,12 +67,16 @@ fn run() -> Result<(), String> {
         browser,
         clip,
     };
-    let cancel = Arc::new(AtomicBool::new(false));
-    let handle = cancel.clone();
-    ctrlc::set_handler(move || handle.store(true, Ordering::Release)).map_err(|e| e.to_string())?;
+    let cancel = cancel_on_interrupt()?;
     let saved = plunk::download(&req, &cancel, |s| eprintln!("{s}"))?;
     println!("{}", saved.display());
     Ok(())
+}
+fn cancel_on_interrupt() -> Result<Arc<AtomicBool>, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let handle = cancel.clone();
+    ctrlc::set_handler(move || handle.store(true, Ordering::Release)).map_err(|e| e.to_string())?;
+    Ok(cancel)
 }
 fn main() {
     if let Err(e) = run() {

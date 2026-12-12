@@ -24,9 +24,14 @@ From the extracted folder in PowerShell, replace the example URL with your video
 .\plunk-cli.exe --cut 1:20:00-1:22:30 --quality 1080 "https://example.com/video"
 .\plunk-cli.exe --quality mp3 --out "D:\Music" "https://example.com/video"
 .\plunk-cli.exe --help
+.\plunk-cli.exe --update
 ```
 
 Quality choices are best available, up to 1080p, up to 720p or MP3. The video format follows the source for a single stream. When video and audio need merging, Plunk requests MP4. Clip boundaries use FFmpeg re-encoding. Transfer size and seeking depend on the site and media format. Clips require a finished recording.
+
+## Update yt-dlp
+
+Click **Update yt-dlp** or run `plunk-cli --update` to install the latest stable version for the Windows x64 copy created by **Setup tools.cmd**. The window also checks in the background when opened if the last check was at least seven days ago. Plunk verifies the downloaded ZIP's SHA-256 checksum and tests the new executable before using it. New links use the updated copy. Update tools installed through PATH with their original package manager.
 
 ## Files and disk space
 

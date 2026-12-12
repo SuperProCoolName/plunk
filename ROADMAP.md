@@ -9,13 +9,13 @@ This list tracks features from the `yoinks` fork at `1b80ef2`.
 - Estimate peak disk usage before downloading. Keep existing files intact when a download has the same name.
 - Remember the destination folder, quality preset and browser choice between launches of the Windows app.
 - Show available resolutions and estimated sizes, including audio and the selected time range. Offer individual video and audio streams when FFmpeg is unavailable.
+- Update the yt-dlp copy managed by Plunk on demand or through a weekly background check.
 - Confirmed on the user's PC: YouTube downloads and time cuts, and video downloads from X.
 
 ## Next
 
-1. **yt-dlp updates.** Add a manual update for the copy set up by Plunk, then port the periodic check. Keep system installations under their existing package managers.
-2. **Browser sign-in.** Restore automatic browser selection, sign-in retry for links that require an account, and a signed-out retry when automatic cookies fail. Keep ordinary YouTube downloads signed out in automatic mode, as in yoinks.
-3. **Clipboard and recent links.** Bring over the clipboard shortcut and recent URL history in a form that fits the Windows window.
-4. **Appearance.** Let the app follow Windows and offer a light or dark override, like the theme choices in yoinks.
+1. **Browser sign-in.** Restore automatic browser selection, sign-in retry for links that require an account, and a signed-out retry when automatic cookies fail. Keep ordinary YouTube downloads signed out in automatic mode, as in yoinks.
+2. **Clipboard and recent links.** Bring over the clipboard shortcut and recent URL history in a form that fits the Windows window.
+3. **Appearance.** Let the app follow Windows and offer a light or dark override, like the theme choices in yoinks.
 
 Verify each step on Windows, including paths with non-Latin characters and cancellation if the download or conversion is active. The browser sign-in step also needs a test with an Instagram session.
