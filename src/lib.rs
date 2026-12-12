@@ -19,6 +19,8 @@ mod settings;
 pub use settings::Settings;
 mod formats;
 pub use formats::FormatChoice;
+mod history;
+pub use history::{recent_links, remember_link, video_link};
 mod browser;
 pub use browser::{AUTOMATIC_BROWSER, BROWSERS};
 mod update;

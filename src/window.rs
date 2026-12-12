@@ -17,7 +17,7 @@ use std::{
 enum JobEvent {
     Status(String),
     Formats(Result<Video, InspectError>),
-    Saved(Result<PathBuf, String>),
+    Saved(Result<PathBuf, String>, Option<Vec<String>>),
 }
 struct UpdateJob {
     cancel: Arc<AtomicBool>,
@@ -33,57 +33,65 @@ struct Job {
 
 #[derive(Default, NwgUi)]
 pub struct PlunkWindow {
-    #[nwg_control(size:(550,448), center:true, title:"Plunk", flags:"WINDOW|VISIBLE|MINIMIZE_BOX")]
+    #[nwg_control(size:(550,514), center:true, title:"Plunk", flags:"WINDOW|VISIBLE|MINIMIZE_BOX")]
     #[nwg_events(OnInit:[PlunkWindow::init], OnWindowClose:[PlunkWindow::close])]
     window: nwg::Window,
     #[nwg_control(text:"Video link",position:(20,14),size:(508,20))]
     url_label: nwg::Label,
-    #[nwg_control(position:(20,36),size:(510,29),focus:true)]
+    #[nwg_control(position:(20,36),size:(405,29),focus:true)]
     #[nwg_events(OnTextInput:[PlunkWindow::clear_formats])]
     url: nwg::TextInput,
-    #[nwg_control(text:"Preferred quality",position:(20,81),size:(305,20))]
+    #[nwg_control(text:"Paste link",position:(437,36),size:(93,29))]
+    #[nwg_events(OnButtonClick:[PlunkWindow::paste_link])]
+    paste_button: nwg::Button,
+    #[nwg_control(text:"Recent links",position:(20,76),size:(510,20))]
+    history_label: nwg::Label,
+    #[nwg_control(position:(20,98),size:(510,26))]
+    #[nwg_events(OnComboxBoxSelection:[PlunkWindow::select_recent_link])]
+    history: nwg::ComboBox<String>,
+    #[nwg_control(text:"Preferred quality",position:(20,147),size:(305,20))]
     quality_label: nwg::Label,
-    #[nwg_control(position:(20,103),size:(306,26))]
+    #[nwg_control(position:(20,169),size:(306,26))]
     quality: nwg::ComboBox<String>,
-    #[nwg_control(text:"Browser cookies",position:(345,81),size:(185,20))]
+    #[nwg_control(text:"Browser cookies",position:(345,147),size:(185,20))]
     browser_label: nwg::Label,
-    #[nwg_control(position:(345,103),size:(185,26))]
+    #[nwg_control(position:(345,169),size:(185,26))]
     #[nwg_events(OnComboxBoxSelection:[PlunkWindow::clear_formats])]
     browser: nwg::ComboBox<String>,
-    #[nwg_control(text:"Start time (optional)",position:(20,149),size:(245,20))]
+    #[nwg_control(text:"Start time (optional)",position:(20,215),size:(245,20))]
     start_label: nwg::Label,
-    #[nwg_control(position:(20,171),size:(245,27))]
+    #[nwg_control(position:(20,237),size:(245,27))]
     #[nwg_events(OnTextInput:[PlunkWindow::refresh_formats])]
     start: nwg::TextInput,
-    #[nwg_control(text:"End time (optional)",position:(285,149),size:(245,20))]
+    #[nwg_control(text:"End time (optional)",position:(285,215),size:(245,20))]
     end_label: nwg::Label,
-    #[nwg_control(position:(285,171),size:(245,27))]
+    #[nwg_control(position:(285,237),size:(245,27))]
     #[nwg_events(OnTextInput:[PlunkWindow::refresh_formats])]
     end: nwg::TextInput,
-    #[nwg_control(text:"Use seconds or H:MM:SS. Leave both empty for the full video.",position:(20,202),size:(510,24))]
+    #[nwg_control(text:"Use seconds or H:MM:SS. Leave both empty for the full video.",position:(20,268),size:(510,24))]
     range_hint: nwg::Label,
-    #[nwg_control(text:"Save to",position:(20,237),size:(500,20))]
+    #[nwg_control(text:"Save to",position:(20,303),size:(500,20))]
     folder_label: nwg::Label,
-    #[nwg_control(position:(20,259),size:(407,28))]
+    #[nwg_control(position:(20,325),size:(407,28))]
     folder: nwg::TextInput,
-    #[nwg_control(text:"Browse…",position:(437,259),size:(93,28))]
+    #[nwg_control(text:"Browse…",position:(437,325),size:(93,28))]
     #[nwg_events(OnButtonClick:[PlunkWindow::browse])]
     browse_button: nwg::Button,
-    #[nwg_control(text:"Show formats",position:(20,306),size:(130,33))]
+    #[nwg_control(text:"Show formats",position:(20,372),size:(130,33))]
     #[nwg_events(OnButtonClick:[PlunkWindow::submit])]
     go: nwg::Button,
-    #[nwg_control(text:"Cancel",position:(160,306),size:(80,33),enabled:false)]
+    #[nwg_control(text:"Cancel",position:(160,372),size:(80,33),enabled:false)]
     #[nwg_events(OnButtonClick:[PlunkWindow::cancel])]
     cancel_button: nwg::Button,
-    #[nwg_control(text:"Update yt-dlp",position:(255,306),size:(145,33))]
+    #[nwg_control(text:"Update yt-dlp",position:(255,372),size:(145,33))]
     #[nwg_events(OnButtonClick:[PlunkWindow::manual_update])]
     update_button: nwg::Button,
-    #[nwg_control(text:"Open folder",position:(415,306),size:(115,33),enabled:false)]
+    #[nwg_control(text:"Open folder",position:(415,372),size:(115,33),enabled:false)]
     #[nwg_events(OnButtonClick:[PlunkWindow::open])]
     open_button: nwg::Button,
-    #[nwg_control(text:"",position:(20,349),size:(510,48))]
+    #[nwg_control(text:"",position:(20,415),size:(510,48))]
     status: nwg::Label,
-    #[nwg_control(text:"Retry with browser",position:(20,400),size:(190,32),enabled:false)]
+    #[nwg_control(text:"Retry with browser",position:(20,466),size:(190,32),enabled:false)]
     #[nwg_events(OnButtonClick:[PlunkWindow::retry_sign_in])]
     retry_button: nwg::Button,
     #[nwg_resource(action:nwg::FileDialogAction::OpenDirectory)]
@@ -102,11 +110,13 @@ pub struct PlunkWindow {
     video: RefCell<Option<Arc<Video>>>,
     formats: RefCell<Vec<FormatChoice>>,
     retry_browser: Cell<Option<usize>>,
+    recent_links: RefCell<Vec<String>>,
 }
 
 impl PlunkWindow {
     fn init(&self) {
         self.set_sign_in_retry(None);
+        self.set_recent_links(plunk::recent_links());
         let settings = Settings::path()
             .as_deref()
             .map(Settings::load)
@@ -122,6 +132,60 @@ impl PlunkWindow {
         if plunk::ytdlp_check_due() {
             self.start_update(false);
         }
+    }
+
+    fn set_recent_links(&self, links: Vec<String>) {
+        let empty = links.is_empty();
+        let prompt = if empty {
+            "No recent links"
+        } else {
+            "Choose a recent link"
+        };
+        let labels = std::iter::once(prompt.to_string())
+            .chain(links.iter().cloned())
+            .collect();
+        self.history.set_collection(labels);
+        self.history.set_selection(Some(0));
+        self.history.set_enabled(!empty);
+        *self.recent_links.borrow_mut() = links;
+    }
+
+    fn select_recent_link(&self) {
+        let Some(index) = self
+            .history
+            .selection()
+            .and_then(|index| index.checked_sub(1))
+        else {
+            return;
+        };
+        if let Some(link) = self.recent_links.borrow().get(index) {
+            self.fill_link(link);
+        }
+        self.history.set_selection(Some(0));
+    }
+
+    fn paste_link(&self) {
+        if let Some(link) = crate::clipboard::text()
+            .as_deref()
+            .and_then(plunk::video_link)
+        {
+            self.fill_link(&link);
+        } else {
+            self.status
+                .set_text("Copy one HTTP or HTTPS video link, then click Paste link.");
+        }
+    }
+
+    fn fill_link(&self, link: &str) {
+        if self.url.text().trim() != link {
+            self.url.set_text(link);
+            self.clear_formats();
+        }
+        if self.video.borrow().is_none() {
+            self.status
+                .set_text("Click Show formats to check this link.");
+        }
+        self.url.set_focus();
     }
     fn manual_update(&self) {
         self.start_update(true);
@@ -185,6 +249,9 @@ impl PlunkWindow {
         self.quality.set_enabled(!busy);
         self.browser.set_enabled(!busy);
         self.url.set_enabled(!busy);
+        self.paste_button.set_enabled(!busy);
+        self.history
+            .set_enabled(!busy && !self.recent_links.borrow().is_empty());
         self.start.set_enabled(!busy);
         self.end.set_enabled(!busy);
         self.folder.set_enabled(!busy);
@@ -335,10 +402,16 @@ impl PlunkWindow {
         });
         let worker = thread::spawn(move || {
             let event = if let (Some(video), Some(format)) = (video, format) {
-                JobEvent::Saved(video.download(&request, &format, &flag, |line| {
+                let result = video.download(&request, &format, &flag, |line| {
                     let _ = tx.send(JobEvent::Status(line.into()));
                     notice.notice();
-                }))
+                });
+                let links = if result.is_ok() {
+                    plunk::remember_link(&request.url).ok().flatten()
+                } else {
+                    None
+                };
+                JobEvent::Saved(result, links)
             } else {
                 JobEvent::Formats(plunk::inspect(&request, &flag))
             };
@@ -380,8 +453,11 @@ impl PlunkWindow {
                         ),
                     }
                 }
-                JobEvent::Saved(result) => {
+                JobEvent::Saved(result, links) => {
                     self.finish_job();
+                    if let Some(links) = links {
+                        self.set_recent_links(links);
+                    }
                     match result {
                         Ok(path) => {
                             self.status.set_text(&format!(
