@@ -1,6 +1,6 @@
 [package]
 name = "plunk"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Save a video or a time range to your computer"
 publish = false

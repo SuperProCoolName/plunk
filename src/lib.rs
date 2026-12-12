@@ -15,6 +15,9 @@ use std::{
 };
 use tempfile::{Builder, TempPath};
 
+mod settings;
+pub use settings::Settings;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

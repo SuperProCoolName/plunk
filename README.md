@@ -12,6 +12,8 @@ Plunk saves a video, a timed clip or an MP3 to a folder on your computer. The Wi
 
 The default mode is signed out. For a video you can watch only when signed in, choose the browser containing that session. Cookie access depends on the browser and its operating-system protections.
 
+The window saves your folder, quality and browser choice when you close Plunk. It restores them the next time you open it. On Windows, preferences are stored in `%APPDATA%\Plunk\config\settings.json`.
+
 ## Command line
 
 From the extracted folder in PowerShell, replace the example URL with your video link.
@@ -42,3 +44,5 @@ cargo build --release --locked
 On Linux the CLI can be built with `cargo build --release --locked --bin plunk-cli`. Provide yt-dlp, ffmpeg, ffprobe and Deno on PATH. The graphical interface uses native Windows controls.
 
 To assemble the Windows package, place the two release executables, both setup scripts and README together. The install script pins tool versions and hashes. Sources and release downloads are maintained by [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Gyan's FFmpeg builds](https://github.com/GyanD/codexffmpeg) and [Deno](https://github.com/denoland/deno). The Windows ZIP includes third-party notices for the Rust build.
+
+See the [roadmap](ROADMAP.md) for the remaining features from yoinks.

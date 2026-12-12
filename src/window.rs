@@ -1,7 +1,7 @@
 extern crate native_windows_gui as nwg;
 use native_windows_derive::NwgUi;
 use nwg::NativeUi;
-use plunk::{BROWSERS, QUALITIES, Request};
+use plunk::{BROWSERS, QUALITIES, Request, Settings};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -76,18 +76,23 @@ pub struct PlunkWindow {
     notice: nwg::Notice,
     job: RefCell<Option<Job>>,
     last: RefCell<Option<PathBuf>>,
+    initial_settings: RefCell<Option<Settings>>,
 }
 
 impl PlunkWindow {
     fn init(&self) {
+        let settings = Settings::path()
+            .as_deref()
+            .map(Settings::load)
+            .unwrap_or_default();
         self.quality
             .set_collection(QUALITIES.iter().map(|s| s.to_string()).collect());
-        self.quality.set_selection(Some(0));
+        self.quality.set_selection(Some(settings.quality));
         self.browser
             .set_collection(BROWSERS.iter().map(|s| s.to_string()).collect());
-        self.browser.set_selection(Some(0));
-        self.folder
-            .set_text(&plunk::default_folder().to_string_lossy());
+        self.browser.set_selection(Some(settings.browser));
+        self.folder.set_text(&settings.folder.to_string_lossy());
+        *self.initial_settings.borrow_mut() = Some(settings);
     }
     fn browse(&self) {
         if self.chooser.run(Some(&self.window)) {
@@ -208,6 +213,31 @@ impl PlunkWindow {
         if let Some(j) = self.job.borrow_mut().take() {
             j.cancel.store(true, Ordering::Release);
             let _ = j.worker.join();
+        }
+        let folder = self.folder.text();
+        let folder = if folder.trim().is_empty() {
+            plunk::default_folder()
+        } else {
+            let folder = PathBuf::from(folder);
+            std::path::absolute(&folder).unwrap_or(folder)
+        };
+        let settings = Settings {
+            folder,
+            quality: self.quality.selection().unwrap_or(0),
+            browser: self.browser.selection().unwrap_or(0),
+        };
+        if self.initial_settings.borrow().as_ref() != Some(&settings)
+            && let Some(path) = Settings::path()
+            && let Err(error) = settings.save(&path)
+        {
+            nwg::modal_error_message(
+                &self.window,
+                "Plunk settings",
+                &format!(
+                    "Could not save your preferences. Check access to {}.\n\n{error}",
+                    path.display()
+                ),
+            );
         }
         nwg::stop_thread_dispatch();
     }
