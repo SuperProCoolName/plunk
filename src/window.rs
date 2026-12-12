@@ -1,9 +1,9 @@
 extern crate native_windows_gui as nwg;
 use native_windows_derive::NwgUi;
 use nwg::NativeUi;
-use plunk::{BROWSERS, QUALITIES, Request, Settings};
+use plunk::{BROWSERS, FormatChoice, QUALITIES, Request, Settings, Video};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     process::Command,
     sync::{
@@ -16,7 +16,8 @@ use std::{
 
 enum JobEvent {
     Status(String),
-    Done(Result<PathBuf, String>),
+    Formats(Result<Video, String>),
+    Saved(Result<PathBuf, String>),
 }
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -32,22 +33,26 @@ pub struct PlunkWindow {
     #[nwg_control(text:"Video link",position:(20,14),size:(508,20))]
     url_label: nwg::Label,
     #[nwg_control(position:(20,36),size:(510,29),focus:true)]
+    #[nwg_events(OnTextInput:[PlunkWindow::clear_formats])]
     url: nwg::TextInput,
-    #[nwg_control(text:"Quality",position:(20,81),size:(244,20))]
+    #[nwg_control(text:"Preferred quality",position:(20,81),size:(305,20))]
     quality_label: nwg::Label,
-    #[nwg_control(position:(20,103),size:(245,26))]
+    #[nwg_control(position:(20,103),size:(306,26))]
     quality: nwg::ComboBox<String>,
-    #[nwg_control(text:"Browser cookies",position:(285,81),size:(245,20))]
+    #[nwg_control(text:"Browser cookies",position:(345,81),size:(185,20))]
     browser_label: nwg::Label,
-    #[nwg_control(position:(285,103),size:(245,26))]
+    #[nwg_control(position:(345,103),size:(185,26))]
+    #[nwg_events(OnComboxBoxSelection:[PlunkWindow::clear_formats])]
     browser: nwg::ComboBox<String>,
     #[nwg_control(text:"Start time (optional)",position:(20,149),size:(245,20))]
     start_label: nwg::Label,
     #[nwg_control(position:(20,171),size:(245,27))]
+    #[nwg_events(OnTextInput:[PlunkWindow::refresh_formats])]
     start: nwg::TextInput,
     #[nwg_control(text:"End time (optional)",position:(285,149),size:(245,20))]
     end_label: nwg::Label,
     #[nwg_control(position:(285,171),size:(245,27))]
+    #[nwg_events(OnTextInput:[PlunkWindow::refresh_formats])]
     end: nwg::TextInput,
     #[nwg_control(text:"Use seconds or H:MM:SS. Leave both empty for the full video.",position:(20,202),size:(510,24))]
     range_hint: nwg::Label,
@@ -58,8 +63,8 @@ pub struct PlunkWindow {
     #[nwg_control(text:"Browse…",position:(437,259),size:(93,28))]
     #[nwg_events(OnButtonClick:[PlunkWindow::browse])]
     browse_button: nwg::Button,
-    #[nwg_control(text:"Download",position:(20,306),size:(130,33))]
-    #[nwg_events(OnButtonClick:[PlunkWindow::download])]
+    #[nwg_control(text:"Show formats",position:(20,306),size:(130,33))]
+    #[nwg_events(OnButtonClick:[PlunkWindow::submit])]
     go: nwg::Button,
     #[nwg_control(text:"Cancel",position:(160,306),size:(80,33),enabled:false)]
     #[nwg_events(OnButtonClick:[PlunkWindow::cancel])]
@@ -77,6 +82,9 @@ pub struct PlunkWindow {
     job: RefCell<Option<Job>>,
     last: RefCell<Option<PathBuf>>,
     initial_settings: RefCell<Option<Settings>>,
+    preferred: Cell<usize>,
+    video: RefCell<Option<Arc<Video>>>,
+    formats: RefCell<Vec<FormatChoice>>,
 }
 
 impl PlunkWindow {
@@ -102,7 +110,9 @@ impl PlunkWindow {
         }
     }
     fn set_busy(&self, busy: bool) {
-        self.go.set_enabled(!busy);
+        self.go.set_enabled(
+            !busy && (self.video.borrow().is_none() || !self.formats.borrow().is_empty()),
+        );
         self.cancel_button.set_enabled(busy);
         self.quality.set_enabled(!busy);
         self.browser.set_enabled(!busy);
@@ -112,7 +122,71 @@ impl PlunkWindow {
         self.folder.set_enabled(!busy);
         self.browse_button.set_enabled(!busy);
     }
-    fn download(&self) {
+    fn clear_formats(&self) {
+        if self.video.borrow_mut().take().is_some() {
+            self.formats.borrow_mut().clear();
+            self.quality
+                .set_collection(QUALITIES.iter().map(|s| s.to_string()).collect());
+            self.quality.set_selection(Some(self.preferred.get()));
+            self.quality_label.set_text("Preferred quality");
+            self.go.set_text("Show formats");
+            self.go.set_enabled(true);
+            self.status.set_text("");
+        }
+    }
+
+    fn refresh_formats(&self) {
+        let Some(video) = self.video.borrow().clone() else {
+            return;
+        };
+        let previous = self.quality.selection().and_then(|index| {
+            self.formats
+                .borrow()
+                .get(index)
+                .map(|choice| (choice.height, choice.audio_only))
+        });
+        let result =
+            plunk::clip(&self.start.text(), &self.end.text()).and_then(|clip| video.formats(clip));
+        match result {
+            Ok(formats) => {
+                let selection = previous
+                    .and_then(|key| {
+                        formats
+                            .iter()
+                            .position(|choice| (choice.height, choice.audio_only) == key)
+                    })
+                    .or_else(|| match self.preferred.get() {
+                        3 => formats.iter().position(|choice| choice.audio_only),
+                        1 | 2 => {
+                            let limit = if self.preferred.get() == 1 { 1080 } else { 720 };
+                            formats.iter().position(|choice| {
+                                choice.height.is_some_and(|height| height <= limit)
+                            })
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                self.quality
+                    .set_collection(formats.iter().map(|choice| choice.label.clone()).collect());
+                self.quality.set_selection(Some(selection));
+                *self.formats.borrow_mut() = formats;
+                self.go.set_enabled(true);
+                self.status.set_text(if video.can_convert() {
+                    "Choose a format, then click Download."
+                } else {
+                    "Run Setup tools.cmd to enable merging, clips and MP3."
+                });
+            }
+            Err(error) => {
+                self.formats.borrow_mut().clear();
+                self.quality.set_collection(Vec::new());
+                self.go.set_enabled(false);
+                self.status.set_text(&error);
+            }
+        }
+    }
+
+    fn submit(&self) {
         if self.job.borrow().is_some() {
             return;
         }
@@ -124,12 +198,28 @@ impl PlunkWindow {
                 return;
             }
         };
+        let selection = self.quality.selection().unwrap_or(0);
         let request = Request {
             url: self.url.text(),
             folder: self.folder.text().into(),
             clip,
-            quality: self.quality.selection().unwrap_or(0),
+            quality: selection,
             browser: self.browser.selection().unwrap_or(0),
+        };
+        let video = self.video.borrow().clone();
+        let format = if video.is_some() {
+            if request.folder.as_os_str().is_empty() {
+                self.status.set_text("Choose a destination folder.");
+                self.folder.set_focus();
+                return;
+            }
+            let Some(format) = self.formats.borrow().get(selection).cloned() else {
+                return;
+            };
+            Some(format)
+        } else {
+            self.preferred.set(selection);
+            None
         };
         let (tx, rx) = mpsc::channel();
         let notice = self.notice.sender();
@@ -138,13 +228,21 @@ impl PlunkWindow {
         self.set_busy(true);
         self.open_button.set_enabled(false);
         self.last.borrow_mut().take();
-        self.status.set_text("Starting…");
+        self.status.set_text(if video.is_some() {
+            "Starting…"
+        } else {
+            "Reading video information…"
+        });
         let worker = thread::spawn(move || {
-            let result = plunk::download(&request, &flag, |line| {
-                let _ = tx.send(JobEvent::Status(line.into()));
-                notice.notice();
-            });
-            let _ = tx.send(JobEvent::Done(result));
+            let event = if let (Some(video), Some(format)) = (video, format) {
+                JobEvent::Saved(video.download(&request, &format, &flag, |line| {
+                    let _ = tx.send(JobEvent::Status(line.into()));
+                    notice.notice();
+                }))
+            } else {
+                JobEvent::Formats(plunk::inspect(&request, &flag))
+            };
+            let _ = tx.send(event);
             notice.notice();
         });
         *self.job.borrow_mut() = Some(Job {
@@ -163,11 +261,23 @@ impl PlunkWindow {
         for row in rows {
             match row {
                 JobEvent::Status(line) => self.status.set_text(&line),
-                JobEvent::Done(result) => {
-                    if let Some(j) = self.job.borrow_mut().take() {
-                        let _ = j.worker.join();
+                JobEvent::Formats(result) => {
+                    self.finish_job();
+                    match result {
+                        Ok(video) => {
+                            *self.video.borrow_mut() = Some(Arc::new(video));
+                            self.quality_label.set_text("Format and estimated size");
+                            self.go.set_text("Download");
+                            self.refresh_formats();
+                            if !self.formats.borrow().is_empty() {
+                                self.quality.set_focus();
+                            }
+                        }
+                        Err(error) => self.show_error("Show formats", &error),
                     }
-                    self.set_busy(false);
+                }
+                JobEvent::Saved(result) => {
+                    self.finish_job();
                     match result {
                         Ok(path) => {
                             self.status.set_text(&format!(
@@ -177,15 +287,23 @@ impl PlunkWindow {
                             self.open_button.set_enabled(true);
                             *self.last.borrow_mut() = Some(path);
                         }
-                        Err(e) => {
-                            self.status.set_text(&e);
-                            if e.len() > 140 {
-                                nwg::modal_error_message(&self.window, "Download", &e);
-                            }
-                        }
+                        Err(error) => self.show_error("Download", &error),
                     }
                 }
             }
+        }
+    }
+    fn finish_job(&self) {
+        if let Some(job) = self.job.borrow_mut().take() {
+            let _ = job.worker.join();
+        }
+        self.set_busy(false);
+    }
+
+    fn show_error(&self, title: &str, error: &str) {
+        self.status.set_text(error);
+        if error.len() > 140 {
+            nwg::modal_error_message(&self.window, title, error);
         }
     }
     fn cancel(&self) {
@@ -223,7 +341,11 @@ impl PlunkWindow {
         };
         let settings = Settings {
             folder,
-            quality: self.quality.selection().unwrap_or(0),
+            quality: if self.video.borrow().is_some() {
+                self.preferred.get()
+            } else {
+                self.quality.selection().unwrap_or(0)
+            },
             browser: self.browser.selection().unwrap_or(0),
         };
         if self.initial_settings.borrow().as_ref() != Some(&settings)

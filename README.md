@@ -6,13 +6,15 @@ Plunk saves a video, a timed clip or an MP3 to a folder on your computer. The Wi
 
 1. Extract the Windows x64 ZIP to a writable folder.
 2. Double-click **Setup tools.cmd** while connected to the internet. This downloads checksum-verified tools into the application folder. Once setup finishes you can move the whole folder together.
-3. Open **plunk.exe**, paste a link and choose the destination and quality.
+3. Open **plunk.exe**, paste a link and choose the destination.
 4. To save a clip, enter **Start time** and **End time**. For example, enter `1:20:00` and `1:22:30` to save two minutes and thirty seconds. Both fields accept seconds, minutes and seconds, or hours, minutes and seconds. Leave both empty for the full video.
-5. Click **Download**, then **Open folder** to find the result.
+5. Click **Show formats**, choose a resolution or audio, then click **Download**. Use **Open folder** to find the result.
 
 The default mode is signed out. For a video you can watch only when signed in, choose the browser containing that session. Cookie access depends on the browser and its operating-system protections.
 
-The window saves your folder, quality and browser choice when you close Plunk. It restores them the next time you open it. On Windows, preferences are stored in `%APPDATA%\Plunk\config\settings.json`.
+The window saves your folder, preferred quality and browser choice when you close Plunk. The preferred quality preselects a format when the list opens. On Windows, preferences are stored in `%APPDATA%\Plunk\config\settings.json`.
+
+The format list estimates the size of the finished file, including the audio track and any time range you entered. Clip sizes can vary because FFmpeg re-encodes the video. A format shows **Size unknown** when Plunk lacks enough information to estimate it. Without FFmpeg, the list offers individual streams and marks video without sound and audio in its original format.
 
 ## Command line
 
