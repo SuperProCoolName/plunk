@@ -21,6 +21,7 @@ use windows_sys::{
             Controls::{
                 DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_BUTTON,
             },
+            Input::KeyboardAndMouse::GetFocus,
             WindowsAndMessaging::*,
         },
     },
@@ -31,14 +32,14 @@ const fn rgb(hex: u32) -> COLORREF {
     ((hex & 0xFF0000) >> 16) | (hex & 0x00FF00) | ((hex & 0x0000FF) << 16)
 }
 
-const BACKGROUND: COLORREF = rgb(0x171A20);
-const FIELD: COLORREF = rgb(0x232832);
-const BUTTON: COLORREF = rgb(0x303743);
-const BORDER: COLORREF = rgb(0x798397);
+const BACKGROUND: COLORREF = rgb(0x191B1F);
+const FIELD: COLORREF = rgb(0x282B30);
+const BUTTON: COLORREF = rgb(0x2F3237);
+const BORDER: COLORREF = rgb(0x696F79);
 const TEXT: COLORREF = rgb(0xF2F4F8);
 const DISABLED_TEXT: COLORREF = rgb(0xA9B2C2);
-const ACCENT: COLORREF = rgb(0x294FA4);
-const ACCENT_PRESSED: COLORREF = rgb(0x213E81);
+const ACCENT: COLORREF = rgb(0x006BCC);
+const ACCENT_PRESSED: COLORREF = rgb(0x0054A0);
 const CAPTION_DEFAULT: COLORREF = 0xFFFF_FFFF;
 
 struct Brush(HBRUSH);
@@ -71,6 +72,7 @@ struct Colors {
 
 pub struct Appearance {
     handler: nwg::RawEventHandler,
+    combo_handlers: Vec<nwg::RawEventHandler>,
     colors: Rc<Colors>,
     window: HWND,
     theme: Rc<Cell<Theme>>,
@@ -82,6 +84,7 @@ impl Appearance {
         primary: &nwg::Button,
         buttons: &[&nwg::Button],
         inputs: &[&nwg::TextInput],
+        combos: &[&nwg::ComboBox<String>],
     ) -> Result<Self, nwg::NwgError> {
         let window_handle = window.handle.hwnd().unwrap().cast();
         let colors = Rc::new(Colors {
@@ -118,8 +121,19 @@ impl Appearance {
                 SetWindowLongW(handle, GWL_STYLE, (style & !BS_TYPEMASK) | BS_OWNERDRAW);
             }
         }
+        let combo_handlers = combos
+            .iter()
+            .filter_map(|combo| {
+                let colors = Rc::clone(&colors);
+                nwg::bind_raw_event_handler(&combo.handle, 0x10001, move |hwnd, message, wp, lp| {
+                    colors.paint_combo(hwnd.cast(), message, wp, lp)
+                })
+                .ok()
+            })
+            .collect();
         Ok(Self {
             handler,
+            combo_handlers,
             colors,
             window: window_handle,
             theme,
@@ -134,6 +148,9 @@ impl Appearance {
 
 impl Drop for Appearance {
     fn drop(&mut self) {
+        for handler in &self.combo_handlers {
+            let _ = nwg::unbind_raw_event_handler(handler);
+        }
         let _ = nwg::unbind_raw_event_handler(&self.handler);
     }
 }
@@ -259,6 +276,105 @@ impl Colors {
                 } as isize)
             }
             _ => None,
+        }
+    }
+
+    fn paint_combo(&self, window: HWND, message: u32, wp: usize, lp: isize) -> Option<isize> {
+        if !self.dark.get() {
+            return None;
+        }
+        match message {
+            WM_PAINT => unsafe {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(window, &mut paint);
+                if !dc.is_null() {
+                    self.draw_combo(window, dc);
+                    EndPaint(window, &paint);
+                }
+                Some(0)
+            },
+            WM_PRINTCLIENT => {
+                self.draw_combo(window, wp as HDC);
+                Some(0)
+            }
+            WM_CTLCOLORLISTBOX => self.paint(window, message, wp, lp),
+            WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE | CB_SETCURSEL | WM_KEYDOWN | WM_LBUTTONUP => {
+                unsafe { InvalidateRect(window, null(), 0) };
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn draw_combo(&self, window: HWND, dc: HDC) {
+        unsafe {
+            let saved = SaveDC(dc);
+            let mut bounds = RECT::default();
+            GetClientRect(window, &mut bounds);
+            FillRect(dc, &bounds, self.field.0);
+            FrameRect(dc, &bounds, self.border.0);
+            let enabled = GetWindowLongW(window, GWL_STYLE) as u32 & WS_DISABLED == 0;
+            let color = if enabled { TEXT } else { DISABLED_TEXT };
+            SetTextColor(dc, color);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let font = SendMessageW(window, WM_GETFONT, 0, 0) as HGDIOBJ;
+            if !font.is_null() {
+                SelectObject(dc, font);
+            }
+
+            // Scale the inset and chevron with the native selection field.
+            let midpoint = bounds.bottom / 2;
+            let arrow_x = bounds.right - midpoint;
+            let arrow_half = (midpoint / 3).max(3);
+            let pen = CreatePen(PS_SOLID, 1, color);
+            if !pen.is_null() {
+                let old_pen = SelectObject(dc, pen);
+                MoveToEx(
+                    dc,
+                    arrow_x - arrow_half,
+                    midpoint - arrow_half / 2,
+                    null_mut(),
+                );
+                LineTo(dc, arrow_x, midpoint + arrow_half / 2);
+                LineTo(dc, arrow_x + arrow_half, midpoint - arrow_half / 2);
+                SelectObject(dc, old_pen);
+                DeleteObject(pen);
+            }
+
+            let selected = SendMessageW(window, CB_GETCURSEL, 0, 0);
+            if selected >= 0 {
+                let len = SendMessageW(window, CB_GETLBTEXTLEN, selected as usize, 0);
+                if len > 0 {
+                    let mut label = vec![0u16; len as usize + 1];
+                    let count = SendMessageW(
+                        window,
+                        CB_GETLBTEXT,
+                        selected as usize,
+                        label.as_mut_ptr() as isize,
+                    );
+                    if count > 0 {
+                        let mut text = RECT {
+                            left: midpoint / 2,
+                            right: arrow_x - arrow_half - 5,
+                            ..bounds
+                        };
+                        DrawTextW(
+                            dc,
+                            label.as_ptr(),
+                            count as i32,
+                            &mut text,
+                            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                        );
+                    }
+                }
+            }
+            if GetFocus() == window
+                && SendMessageW(window, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS as isize == 0
+            {
+                InflateRect(&mut bounds, -4, -4);
+                DrawFocusRect(dc, &bounds);
+            }
+            RestoreDC(dc, saved);
         }
     }
 

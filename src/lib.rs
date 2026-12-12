@@ -415,6 +415,16 @@ pub struct Video {
 }
 
 impl Video {
+    pub fn title(&self) -> Option<&str> {
+        self.meta["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+    }
+
+    pub fn duration(&self) -> Option<u64> {
+        formats::duration(&self.meta).map(|seconds| seconds.round() as u64)
+    }
+
     pub fn browser(&self) -> Option<&'static str> {
         (self.tools.browser != 0).then(|| BROWSERS[self.tools.browser])
     }
