@@ -1,7 +1,7 @@
 extern crate native_windows_gui as nwg;
 use native_windows_derive::NwgUi;
 use nwg::NativeUi;
-use plunk::{BROWSERS, FormatChoice, QUALITIES, Request, Settings, Video};
+use plunk::{BROWSERS, FormatChoice, InspectError, QUALITIES, Request, Settings, Video};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -16,7 +16,7 @@ use std::{
 
 enum JobEvent {
     Status(String),
-    Formats(Result<Video, String>),
+    Formats(Result<Video, InspectError>),
     Saved(Result<PathBuf, String>),
 }
 struct UpdateJob {
@@ -33,7 +33,7 @@ struct Job {
 
 #[derive(Default, NwgUi)]
 pub struct PlunkWindow {
-    #[nwg_control(size:(550,415), center:true, title:"Plunk", flags:"WINDOW|VISIBLE|MINIMIZE_BOX")]
+    #[nwg_control(size:(550,448), center:true, title:"Plunk", flags:"WINDOW|VISIBLE|MINIMIZE_BOX")]
     #[nwg_events(OnInit:[PlunkWindow::init], OnWindowClose:[PlunkWindow::close])]
     window: nwg::Window,
     #[nwg_control(text:"Video link",position:(20,14),size:(508,20))]
@@ -81,8 +81,11 @@ pub struct PlunkWindow {
     #[nwg_control(text:"Open folder",position:(415,306),size:(115,33),enabled:false)]
     #[nwg_events(OnButtonClick:[PlunkWindow::open])]
     open_button: nwg::Button,
-    #[nwg_control(text:"",position:(20,349),size:(510,61))]
+    #[nwg_control(text:"",position:(20,349),size:(510,48))]
     status: nwg::Label,
+    #[nwg_control(text:"Retry with browser",position:(20,400),size:(190,32),enabled:false)]
+    #[nwg_events(OnButtonClick:[PlunkWindow::retry_sign_in])]
+    retry_button: nwg::Button,
     #[nwg_resource(action:nwg::FileDialogAction::OpenDirectory)]
     chooser: nwg::FileDialog,
     #[nwg_control]
@@ -98,10 +101,12 @@ pub struct PlunkWindow {
     preferred: Cell<usize>,
     video: RefCell<Option<Arc<Video>>>,
     formats: RefCell<Vec<FormatChoice>>,
+    retry_browser: Cell<Option<usize>>,
 }
 
 impl PlunkWindow {
     fn init(&self) {
+        self.set_sign_in_retry(None);
         let settings = Settings::path()
             .as_deref()
             .map(Settings::load)
@@ -186,6 +191,8 @@ impl PlunkWindow {
         self.browse_button.set_enabled(!busy);
     }
     fn clear_formats(&self) {
+        let had_retry = self.retry_browser.get().is_some();
+        self.set_sign_in_retry(None);
         if self.video.borrow_mut().take().is_some() {
             self.formats.borrow_mut().clear();
             self.quality
@@ -195,7 +202,19 @@ impl PlunkWindow {
             self.go.set_text("Show formats");
             self.go.set_enabled(true);
             self.status.set_text("");
+        } else if had_retry {
+            self.status.set_text("");
         }
+    }
+
+    fn set_sign_in_retry(&self, browser: Option<usize>) {
+        self.retry_browser.set(browser);
+        if let Some(browser) = browser {
+            self.retry_button
+                .set_text(&format!("Retry with {}", BROWSERS[browser]));
+        }
+        self.retry_button.set_visible(browser.is_some());
+        self.retry_button.set_enabled(browser.is_some());
     }
 
     fn refresh_formats(&self) {
@@ -234,11 +253,17 @@ impl PlunkWindow {
                 self.quality.set_selection(Some(selection));
                 *self.formats.borrow_mut() = formats;
                 self.go.set_enabled(true);
-                self.status.set_text(if video.can_convert() {
+                let source = if let Some(browser) = video.browser() {
+                    format!("Using {browser} cookies.")
+                } else {
+                    "Signed out.".to_string()
+                };
+                let next = if video.can_convert() {
                     "Choose a format, then click Download."
                 } else {
                     "Run Setup tools.cmd to enable merging, clips and MP3."
-                });
+                };
+                self.status.set_text(&format!("{source} {next}"));
             }
             Err(error) => {
                 self.formats.borrow_mut().clear();
@@ -250,6 +275,17 @@ impl PlunkWindow {
     }
 
     fn submit(&self) {
+        self.submit_with_browser(None);
+    }
+
+    fn retry_sign_in(&self) {
+        if let Some(browser) = self.retry_browser.get() {
+            self.clear_formats();
+            self.submit_with_browser(Some(browser));
+        }
+    }
+
+    fn submit_with_browser(&self, browser: Option<usize>) {
         if self.job.borrow().is_some() {
             return;
         }
@@ -267,7 +303,7 @@ impl PlunkWindow {
             folder: self.folder.text().into(),
             clip,
             quality: selection,
-            browser: self.browser.selection().unwrap_or(0),
+            browser: browser.unwrap_or_else(|| self.browser.selection().unwrap_or(0)),
         };
         let video = self.video.borrow().clone();
         let format = if video.is_some() {
@@ -288,6 +324,7 @@ impl PlunkWindow {
         let notice = self.notice.sender();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
+        self.set_sign_in_retry(None);
         self.set_busy(true);
         self.open_button.set_enabled(false);
         self.last.borrow_mut().take();
@@ -336,7 +373,11 @@ impl PlunkWindow {
                                 self.quality.set_focus();
                             }
                         }
-                        Err(error) => self.show_error("Show formats", &error),
+                        Err(error) => self.show_video_error(
+                            "Show formats",
+                            &error.message,
+                            error.retry_browser,
+                        ),
                     }
                 }
                 JobEvent::Saved(result) => {
@@ -350,7 +391,14 @@ impl PlunkWindow {
                             self.open_button.set_enabled(true);
                             *self.last.borrow_mut() = Some(path);
                         }
-                        Err(error) => self.show_error("Download", &error),
+                        Err(error) => {
+                            let retry = self
+                                .video
+                                .borrow()
+                                .as_ref()
+                                .and_then(|video| video.sign_in_browser(&error));
+                            self.show_video_error("Download", &error, retry);
+                        }
                     }
                 }
             }
@@ -363,7 +411,13 @@ impl PlunkWindow {
         self.set_busy(false);
     }
 
-    fn show_error(&self, title: &str, error: &str) {
+    fn show_video_error(&self, title: &str, error: &str, retry: Option<usize>) {
+        self.set_sign_in_retry(retry);
+        if retry.is_some() {
+            self.status.set_text("This video needs a signed-in session. Sign in to the site in your browser, then retry.");
+            self.retry_button.set_focus();
+            return;
+        }
         self.status.set_text(error);
         if error.len() > 140 {
             nwg::modal_error_message(&self.window, title, error);

@@ -1,4 +1,4 @@
-use plunk::{BROWSERS, Request};
+use plunk::{AUTOMATIC_BROWSER, BROWSERS, Request};
 use std::{
     env,
     path::PathBuf,
@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-const HELP: &str = "plunk-cli [--cut START-END] [--out FOLDER] [--quality best|1080|720|mp3] [--cookies firefox|chrome|edge|brave|none] URL\nplunk-cli --update";
+const HELP: &str = "plunk-cli [--cut START-END] [--out FOLDER] [--quality best|1080|720|mp3] [--cookies auto|firefox|chrome|edge|brave|none] URL\nplunk-cli --update";
 fn run() -> Result<(), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args == ["--update"] {
@@ -47,13 +47,13 @@ fn run() -> Result<(), String> {
             }
             "--cookies" => {
                 let name = next()?;
-                browser = if name == "none" {
-                    0
-                } else {
-                    BROWSERS
+                browser = match name.to_ascii_lowercase().as_str() {
+                    "none" => 0,
+                    "auto" => AUTOMATIC_BROWSER,
+                    _ => BROWSERS
                         .iter()
                         .position(|v| v.eq_ignore_ascii_case(&name))
-                        .ok_or("Unknown browser.")?
+                        .ok_or("Unknown browser.")?,
                 };
             }
             _ if arg.starts_with('-') || url.is_some() => return Err(HELP.into()),

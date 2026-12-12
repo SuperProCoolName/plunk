@@ -19,6 +19,8 @@ mod settings;
 pub use settings::Settings;
 mod formats;
 pub use formats::FormatChoice;
+mod browser;
+pub use browser::{AUTOMATIC_BROWSER, BROWSERS};
 mod update;
 pub use update::{update_ytdlp, ytdlp_check_due};
 
@@ -63,7 +65,6 @@ pub fn clip(start: &str, end: &str) -> Result<Option<Clip>> {
 }
 
 pub const QUALITIES: &[&str] = &["Best available", "Up to 1080p", "Up to 720p", "Audio (MP3)"];
-pub const BROWSERS: &[&str] = &["Signed out", "Firefox", "Chrome", "Edge", "Brave"];
 pub struct Request {
     pub url: String,
     pub folder: PathBuf,
@@ -257,11 +258,11 @@ struct Tools {
     yt: PathBuf,
     ffmpeg: Option<PathBuf>,
     args: Vec<OsString>,
+    browser: usize,
 }
 
 impl Tools {
-    fn for_browser(browser: usize) -> Result<Self> {
-        let name = BROWSERS.get(browser).ok_or("Unknown browser.")?;
+    fn new() -> Result<Self> {
         let yt = tool("yt-dlp")
             .ok_or("yt-dlp is missing. Run Setup tools.cmd next to Plunk, then retry.")?;
         let ffmpeg = tool("ffmpeg");
@@ -282,24 +283,28 @@ impl Tools {
             arg.push(deno);
             args.extend(["--js-runtimes".into(), arg]);
         }
-        if browser != 0 {
-            args.extend(["--cookies-from-browser".into(), name.to_lowercase().into()]);
-        }
-        Ok(Self { yt, ffmpeg, args })
+        Ok(Self {
+            yt,
+            ffmpeg,
+            args,
+            browser: 0,
+        })
     }
 
     fn command(&self) -> Command {
         let mut command = quiet_command(self.yt.as_os_str());
         command.args(&self.args);
+        if self.browser != 0 {
+            command.args([
+                "--cookies-from-browser",
+                &BROWSERS[self.browser].to_ascii_lowercase(),
+            ]);
+        }
         command
     }
 }
 
-fn video_info(req: &Request, tools: &Tools, selector: &str, cancel: &AtomicBool) -> Result<Value> {
-    let url = url::Url::parse(req.url.trim()).map_err(|_| "Paste a full video URL.")?;
-    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
-        return Err("Paste an HTTP or HTTPS video URL.".into());
-    }
+fn video_info(url: &url::Url, tools: &Tools, selector: &str, cancel: &AtomicBool) -> Result<Value> {
     let mut probe = tools.command();
     probe.args(["-f", selector, "--dump-single-json", "--", url.as_str()]);
     let mut raw = String::new();
@@ -310,6 +315,75 @@ fn video_info(req: &Request, tools: &Tools, selector: &str, cancel: &AtomicBool)
         return Err("Paste a link to one video.".into());
     }
     Ok(meta)
+}
+
+pub struct InspectError {
+    pub message: String,
+    pub retry_browser: Option<usize>,
+}
+
+impl From<String> for InspectError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retry_browser: None,
+        }
+    }
+}
+
+fn inspect_with(
+    req: &Request,
+    mut tools: Tools,
+    selector: &str,
+    cancel: &AtomicBool,
+) -> std::result::Result<Video, InspectError> {
+    let url = url::Url::parse(req.url.trim()).map_err(|_| "Paste a full video URL.".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err("Paste an HTTP or HTTPS video URL.".to_string().into());
+    }
+    if req.browser >= BROWSERS.len() {
+        return Err("Unknown browser.".to_string().into());
+    }
+    let automatic = req.browser == AUTOMATIC_BROWSER;
+    let detected = if automatic {
+        browser::detected(None)
+    } else {
+        None
+    };
+    tools.browser = if automatic {
+        detected.filter(|_| !browser::youtube(&url)).unwrap_or(0)
+    } else {
+        req.browser
+    };
+    let attempted_browser = (tools.browser != 0).then_some(tools.browser);
+    let mut result = video_info(&url, &tools, selector, cancel);
+    if automatic
+        && tools.browser != 0
+        && result
+            .as_ref()
+            .is_err_and(|error| browser::retry_signed_out(error))
+        && !cancel.load(Ordering::Acquire)
+    {
+        tools.browser = 0;
+        result = video_info(&url, &tools, selector, cancel);
+    }
+    match result {
+        Ok(meta) => Ok(Video { meta, tools }),
+        Err(message) => {
+            let retry_browser = if tools.browser == 0
+                && browser::needs_sign_in(&message)
+                && !cancel.load(Ordering::Acquire)
+            {
+                browser::detected(attempted_browser)
+            } else {
+                None
+            };
+            Err(InspectError {
+                message,
+                retry_browser,
+            })
+        }
+    }
 }
 
 fn validate_clip(meta: &Value, clip: Option<Clip>, can_convert: bool) -> Result<()> {
@@ -339,6 +413,16 @@ pub struct Video {
 }
 
 impl Video {
+    pub fn browser(&self) -> Option<&'static str> {
+        (self.tools.browser != 0).then(|| BROWSERS[self.tools.browser])
+    }
+
+    pub fn sign_in_browser(&self, error: &str) -> Option<usize> {
+        (self.tools.browser == 0 && browser::needs_sign_in(error))
+            .then(|| browser::detected(None))
+            .flatten()
+    }
+
     pub fn formats(&self, clip: Option<Clip>) -> Result<Vec<FormatChoice>> {
         let can_convert = self.tools.ffmpeg.is_some();
         validate_clip(&self.meta, clip, can_convert)?;
@@ -365,10 +449,8 @@ impl Video {
     }
 }
 
-pub fn inspect(req: &Request, cancel: &AtomicBool) -> Result<Video> {
-    let tools = Tools::for_browser(req.browser)?;
-    let meta = video_info(req, &tools, "b/bv/ba", cancel)?;
-    Ok(Video { meta, tools })
+pub fn inspect(req: &Request, cancel: &AtomicBool) -> std::result::Result<Video, InspectError> {
+    inspect_with(req, Tools::new()?, "b/bv/ba", cancel)
 }
 
 pub fn download(
@@ -376,14 +458,25 @@ pub fn download(
     cancel: &AtomicBool,
     mut report: impl FnMut(&str),
 ) -> Result<PathBuf> {
-    let tools = Tools::for_browser(req.browser)?;
+    let tools = Tools::new()?;
     let can_convert = tools.ffmpeg.is_some();
     let selector = selector(req.quality, can_convert)?;
     if req.clip.is_some() && !can_convert {
         return Err(FFMPEG_REQUIRED.into());
     }
     report("Reading video information…");
-    let meta = video_info(req, &tools, selector, cancel)?;
+    let video = inspect_with(req, tools, selector, cancel).map_err(|error| {
+        if let Some(browser) = error.retry_browser {
+            format!(
+                "{}\nRetry with --cookies {}.",
+                error.message,
+                BROWSERS[browser].to_ascii_lowercase()
+            )
+        } else {
+            error.message
+        }
+    })?;
+    let meta = &video.meta;
     let format = FormatChoice {
         label: String::new(),
         height: None,
@@ -391,9 +484,9 @@ pub fn download(
         audio_only: req.quality == 3 || meta["vcodec"] == "none",
         merge: can_convert && req.quality != 3,
         mp3: req.quality == 3,
-        disk_bytes: estimated_bytes(&meta, req.clip, req.quality == 3),
+        disk_bytes: estimated_bytes(meta, req.clip, req.quality == 3),
     };
-    Video { meta, tools }.download(req, &format, cancel, report)
+    video.download(req, &format, cancel, report)
 }
 
 fn save_video(
