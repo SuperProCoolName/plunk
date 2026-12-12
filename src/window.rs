@@ -1,4 +1,5 @@
 extern crate native_windows_gui as nwg;
+use crate::{app_update, release};
 use native_windows_derive::NwgUi;
 use nwg::NativeUi;
 use plunk::{BROWSERS, FormatChoice, InspectError, QUALITIES, Request, Settings, Theme, Video};
@@ -33,6 +34,10 @@ struct UpdateJob {
     worker: thread::JoinHandle<()>,
     result: mpsc::Receiver<Result<Option<String>, String>>,
     manual: bool,
+}
+enum AppUpdate {
+    Checked(Option<release::Release>),
+    Downloaded(release::Binaries),
 }
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -133,6 +138,11 @@ pub struct PlunkWindow {
     #[nwg_control(text:"Update yt-dlp",position:(20,296),size:(145,34),flags:"TAB_STOP")]
     #[nwg_events(OnButtonClick:[PlunkWindow::manual_update])]
     update_button: nwg::Button,
+    #[nwg_control(text:"Check for Plunk updates",position:(177,296),size:(215,34),flags:"TAB_STOP")]
+    #[nwg_events(OnButtonClick:[PlunkWindow::check_app_update])]
+    app_update_button: nwg::Button,
+    #[nwg_control(text:"",position:(20,341),size:(500,38),flags:"NONE")]
+    app_update_status: nwg::Label,
     #[nwg_control(text:"No recent links",position:(20,70),size:(500,20),flags:"NONE")]
     history_empty: nwg::Label,
     #[nwg_control(position:(20,70),size:(500,240),flags:"TAB_STOP")]
@@ -149,8 +159,14 @@ pub struct PlunkWindow {
     #[nwg_control]
     #[nwg_events(OnNotice:[PlunkWindow::update_finished])]
     update_notice: nwg::Notice,
+    #[nwg_control]
+    #[nwg_events(OnNotice:[PlunkWindow::app_update_finished])]
+    app_update_notice: nwg::Notice,
     job: RefCell<Option<Job>>,
     update_job: RefCell<Option<UpdateJob>>,
+    app_update_job: RefCell<Option<mpsc::Receiver<Result<AppUpdate, String>>>>,
+    app_release: RefCell<Option<release::Release>>,
+    installing_app: Cell<bool>,
     last: RefCell<Option<PathBuf>>,
     initial_settings: RefCell<Option<Settings>>,
     video: RefCell<Option<Arc<Video>>>,
@@ -191,6 +207,8 @@ impl PlunkWindow {
                 .iter()
                 .position(|theme| *theme == settings.theme),
         );
+        self.app_update_status
+            .set_text(concat!("Plunk ", env!("CARGO_PKG_VERSION")));
         if let Ok(appearance) = crate::appearance::Appearance::bind(
             &self.window,
             &self.go,
@@ -200,6 +218,7 @@ impl PlunkWindow {
                 &self.go,
                 &self.cancel_button,
                 &self.update_button,
+                &self.app_update_button,
                 &self.open_file_button,
                 &self.open_folder_button,
                 &self.retry_button,
@@ -351,6 +370,9 @@ impl PlunkWindow {
         self.theme_label.set_visible(settings);
         self.theme.set_visible(settings);
         self.update_button.set_visible(settings);
+        self.app_update_button
+            .set_visible(settings && cfg!(target_arch = "x86_64"));
+        self.app_update_status.set_visible(settings);
         self.history_empty.set_visible(history && !has_history);
         self.history.set_visible(history && has_history);
         self.use_link_button.set_visible(history && has_history);
@@ -492,7 +514,7 @@ impl PlunkWindow {
             return;
         };
         let _ = job.worker.join();
-        self.update_button.set_enabled(true);
+        self.update_button.set_enabled(!self.installing_app.get());
         self.update_button.set_text("Update yt-dlp");
         if job.manual {
             match job.result.try_recv() {
@@ -508,6 +530,82 @@ impl PlunkWindow {
             };
         }
     }
+
+    fn check_app_update(&self) {
+        if self.app_update_job.borrow().is_some()
+            || self.busy.get()
+            || !cfg!(target_arch = "x86_64")
+        {
+            return;
+        }
+        let release = self.app_release.borrow_mut().take();
+        let installing = release.is_some();
+        self.installing_app.set(installing);
+        self.app_update_button.set_enabled(false);
+        self.back_button.set_enabled(!installing);
+        self.update_button
+            .set_enabled(!installing && self.update_job.borrow().is_none());
+        self.app_update_status.set_text(if installing {
+            "Downloading and verifying the update…"
+        } else {
+            "Checking GitHub for Plunk updates…"
+        });
+        let (sender, receiver) = mpsc::channel();
+        let notice = self.app_update_notice.sender();
+        *self.app_update_job.borrow_mut() = Some(receiver);
+        thread::spawn(move || {
+            let result = if let Some(release) = release {
+                release.download().map(AppUpdate::Downloaded)
+            } else {
+                release::check().map(AppUpdate::Checked)
+            };
+            if sender.send(result).is_ok() {
+                notice.notice();
+            }
+        });
+    }
+
+    fn app_update_finished(&self) {
+        let Some(receiver) = self.app_update_job.borrow_mut().take() else {
+            return;
+        };
+        let result = receiver
+            .try_recv()
+            .unwrap_or_else(|_| Err("The Plunk update did not finish. Try again.".into()));
+        self.installing_app.set(false);
+        self.back_button.set_enabled(true);
+        self.update_button
+            .set_enabled(self.update_job.borrow().is_none());
+        self.app_update_button.set_enabled(true);
+        self.app_update_button.set_text("Check for Plunk updates");
+        match result {
+            Ok(AppUpdate::Checked(Some(release))) => {
+                self.app_update_status
+                    .set_text(&format!("Plunk {} is available.", release.version));
+                *self.app_release.borrow_mut() = Some(release);
+                self.app_update_button.set_text("Install update");
+            }
+            Ok(AppUpdate::Checked(None)) => self.app_update_status.set_text(concat!(
+                "Plunk ",
+                env!("CARGO_PKG_VERSION"),
+                " is up to date."
+            )),
+            Ok(AppUpdate::Downloaded(binaries)) => match app_update::start(binaries) {
+                Ok(()) => self.close(),
+                Err(error) => {
+                    self.app_update_status
+                        .set_text("Could not start the update.");
+                    nwg::modal_error_message(&self.window, "Plunk update", &error.to_string());
+                }
+            },
+            Err(error) => {
+                self.app_update_status
+                    .set_text("Plunk update failed. Try again.");
+                nwg::modal_error_message(&self.window, "Plunk update", &error);
+            }
+        }
+    }
+
     fn browse(&self) {
         if self.chooser.run(Some(&self.window)) {
             if let Ok(p) = self.chooser.get_selected_item() {
@@ -916,14 +1014,19 @@ impl PlunkWindow {
         nwg::stop_thread_dispatch();
     }
 }
-pub fn run() {
+pub fn run(restart: Option<app_update::Restart>) {
     if let Err(e) = nwg::init() {
         nwg::simple_message("Plunk", &e.to_string());
         return;
     }
     let _ = nwg::Font::set_global_family("Segoe UI");
     match PlunkWindow::build_ui(Default::default()) {
-        Ok(_window) => nwg::dispatch_thread_events(),
+        Ok(_window) => {
+            if let Some(restart) = restart {
+                restart.window_ready();
+            }
+            nwg::dispatch_thread_events();
+        }
         Err(e) => {
             nwg::simple_message("Plunk", &e.to_string());
         }

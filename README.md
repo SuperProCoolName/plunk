@@ -14,6 +14,14 @@ The format list estimates the size of the finished file, including the audio tra
 
 In **Settings** you can choose a preferred quality, browser and theme. The preferred quality preselects a format when the list opens. **System** follows the Windows app theme as it changes. Windows High Contrast takes priority, and Windows provides the appearance of its own dialogs.
 
+## Update Plunk
+
+On Windows x64, open **Settings** and click **Check for Plunk updates**. If a new version is available, click **Install update**. Plunk verifies the GitHub release ZIP, updates both executables and restarts. Settings, recent links and the existing `tools` folder are kept.
+
+To upgrade from a version before 0.1.8, close Plunk and replace the old executables with the ones from the new Windows x64 ZIP. Keep the existing `tools` folder alongside them.
+
+## Browser cookies
+
 The default mode is **Signed out**. Choose **Automatic** under **Browser cookies** to let Plunk pick a browser with an existing profile, starting with Firefox. In this mode, ordinary YouTube links start signed out. If automatic cookies are unreadable or the site rejects the session, Plunk can retry signed out.
 
 If a video requires an account, sign in on the site in your browser and choose **Retry with Firefox** or the other browser offered. You can also choose a specific browser in **Settings**. A one-time retry applies to the current link. Cookie access depends on the browser and its operating-system protections.

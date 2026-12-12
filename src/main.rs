@@ -1,13 +1,17 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
+mod app_update;
+#[cfg(windows)]
 mod appearance;
 #[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
+mod release;
+#[cfg(windows)]
 mod window;
 #[cfg(windows)]
 fn main() {
-    window::run()
+    app_update::run()
 }
 #[cfg(not(windows))]
 fn main() {
