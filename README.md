@@ -58,5 +58,3 @@ cargo build --release --locked
 On Linux the CLI can be built with `cargo build --release --locked --bin plunk-cli`. Provide yt-dlp, ffmpeg, ffprobe and Deno on PATH. The graphical interface uses native Windows controls.
 
 To assemble the Windows package, place the two release executables, both setup scripts and README together. The install script pins tool versions and hashes. Sources and release downloads are maintained by [yt-dlp](https://github.com/yt-dlp/yt-dlp), [Gyan's FFmpeg builds](https://github.com/GyanD/codexffmpeg) and [Deno](https://github.com/denoland/deno). The Windows ZIP includes third-party notices for the Rust build.
-
-See the [roadmap](ROADMAP.md) for the remaining features from yoinks.
