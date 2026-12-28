@@ -15,6 +15,7 @@ use std::{
     },
     thread,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_CLIENTEDGE;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
@@ -51,53 +52,55 @@ pub struct PlunkWindow {
     #[nwg_control(size:(540,460), center:true, title:"Plunk", flags:"WINDOW|VISIBLE|MINIMIZE_BOX")]
     #[nwg_events(OnInit:[PlunkWindow::init], OnWindowClose:[PlunkWindow::close])]
     window: nwg::Window,
-    #[nwg_resource(family:"Segoe UI",size:24,weight:650)]
+    #[nwg_resource(family:"Segoe UI",size_absolute:27,weight:750)]
     heading_font: nwg::Font,
-    #[nwg_control(text:"Plunk",position:(20,14),size:(270,36),font:Some(&data.heading_font))]
+    #[nwg_resource(family:"Segoe UI",size_absolute:14,weight:600)]
+    emphasis_font: nwg::Font,
+    #[nwg_control(text:"Plunk",position:(24,18),size:(270,36),font:Some(&data.heading_font))]
     heading: nwg::Label,
-    #[nwg_control(text:"History",position:(437,14),size:(83,30))]
+    #[nwg_control(text:"History",position:(433,16),size:(83,34),font:Some(&data.emphasis_font))]
     #[nwg_events(OnButtonClick:[PlunkWindow::show_history])]
     history_button: nwg::Button,
-    #[nwg_control(text:"Settings",position:(340,14),size:(87,30))]
+    #[nwg_control(text:"Settings",position:(341,16),size:(87,34),font:Some(&data.emphasis_font))]
     #[nwg_events(OnButtonClick:[PlunkWindow::show_settings])]
     settings_button: nwg::Button,
-    #[nwg_control(text:"Video link",position:(20,66),size:(230,20))]
+    #[nwg_control(text:"Video link",position:(24,68),size:(230,20),font:Some(&data.emphasis_font))]
     url_label: nwg::Label,
-    #[nwg_control(position:(20,90),size:(405,32),focus:true,placeholder_text:Some("https://…"))]
+    #[nwg_control(position:(24,90),size:(405,39),ex_flags:WS_EX_CLIENTEDGE,focus:true,placeholder_text:Some("https://…"))]
     #[nwg_events(OnTextInput:[PlunkWindow::clear_formats], OnKeyPress:[PlunkWindow::link_key(SELF, EVT_DATA)])]
     url: nwg::TextInput,
-    #[nwg_control(text:"Paste",position:(437,90),size:(83,32))]
+    #[nwg_control(text:"Paste",position:(437,90),size:(79,39),font:Some(&data.emphasis_font))]
     #[nwg_events(OnButtonClick:[PlunkWindow::paste_link])]
     paste_button: nwg::Button,
-    #[nwg_control(text:"",position:(20,130),size:(500,35),flags:"NONE")]
+    #[nwg_control(text:"",position:(24,145),size:(492,35),flags:"NONE",font:Some(&data.emphasis_font))]
     video_label: nwg::Label,
-    #[nwg_control(text:"Format",position:(20,104),size:(500,20))]
+    #[nwg_control(text:"Format",position:(24,104),size:(492,20),font:Some(&data.emphasis_font))]
     quality_label: nwg::Label,
-    #[nwg_control(position:(20,126),size:(500,29),enabled:false)]
+    #[nwg_control(position:(24,126),size:(492,39),enabled:false)]
     quality: nwg::ComboBox<String>,
-    #[nwg_control(text:"›  Trim video",position:(20,176),size:(130,30))]
+    #[nwg_control(text:"›  Trim video",position:(24,176),size:(130,32),font:Some(&data.emphasis_font))]
     #[nwg_events(OnButtonClick:[PlunkWindow::toggle_trim])]
     trim_button: nwg::Button,
     #[nwg_control(text:"Start time",position:(20,220),size:(235,20),flags:"NONE")]
     start_label: nwg::Label,
-    #[nwg_control(position:(20,242),size:(244,28),flags:"TAB_STOP")]
+    #[nwg_control(position:(24,242),size:(242,34),ex_flags:WS_EX_CLIENTEDGE,flags:"TAB_STOP")]
     #[nwg_events(OnTextInput:[PlunkWindow::range_changed])]
     start: nwg::TextInput,
     #[nwg_control(text:"End time",position:(276,220),size:(244,20),flags:"NONE")]
     end_label: nwg::Label,
-    #[nwg_control(position:(276,242),size:(244,28),flags:"TAB_STOP")]
+    #[nwg_control(position:(274,242),size:(242,34),ex_flags:WS_EX_CLIENTEDGE,flags:"TAB_STOP")]
     #[nwg_events(OnTextInput:[PlunkWindow::range_changed])]
     end: nwg::TextInput,
     #[nwg_control(text:"Use seconds, M:SS, or H:MM:SS.",position:(20,278),size:(500,21),flags:"NONE")]
     range_hint: nwg::Label,
-    #[nwg_control(text:"Save to",position:(20,224),size:(500,20))]
+    #[nwg_control(text:"Save to",position:(24,224),size:(492,20),font:Some(&data.emphasis_font))]
     folder_label: nwg::Label,
-    #[nwg_control(position:(20,246),size:(405,32))]
+    #[nwg_control(position:(24,246),size:(405,39),ex_flags:WS_EX_CLIENTEDGE)]
     folder: nwg::TextInput,
-    #[nwg_control(text:"Browse",position:(437,246),size:(83,32))]
+    #[nwg_control(text:"Browse",position:(437,246),size:(79,39),font:Some(&data.emphasis_font))]
     #[nwg_events(OnButtonClick:[PlunkWindow::browse])]
     browse_button: nwg::Button,
-    #[nwg_control(text:"Show formats",position:(20,301),size:(500,40))]
+    #[nwg_control(text:"Show formats",position:(24,301),size:(492,43),font:Some(&data.emphasis_font))]
     #[nwg_events(OnButtonClick:[PlunkWindow::submit])]
     go: nwg::Button,
     #[nwg_control(position:(20,316),size:(392,10))]
@@ -212,28 +215,29 @@ impl PlunkWindow {
         if let Ok(appearance) = crate::appearance::Appearance::bind(
             &self.window,
             &self.go,
+            &self.trim_button,
+            &[
+                &self.settings_button,
+                &self.history_button,
+                &self.back_button,
+            ],
             &[
                 &self.paste_button,
                 &self.browse_button,
-                &self.go,
                 &self.cancel_button,
                 &self.update_button,
                 &self.app_update_button,
                 &self.open_file_button,
                 &self.open_folder_button,
                 &self.retry_button,
-                &self.trim_button,
-                &self.history_button,
-                &self.settings_button,
-                &self.back_button,
                 &self.use_link_button,
             ],
             &[&self.url, &self.start, &self.end, &self.folder],
             &[
-                &self.quality,
-                &self.quality_preference,
-                &self.browser,
-                &self.theme,
+                (&self.quality, 39),
+                (&self.quality_preference, 29),
+                (&self.browser, 29),
+                (&self.theme, 29),
             ],
         ) {
             appearance.set(settings.theme);
@@ -298,24 +302,24 @@ impl PlunkWindow {
         let action_y = output_y + 77;
         let result_y = action_y + 96;
 
-        self.quality_label.set_position(20, format_y);
-        self.quality.set_position(20, format_y + 24);
-        self.trim_button.set_position(20, format_y + 69);
-        self.start_label.set_position(20, format_y + 112);
-        self.end_label.set_position(276, format_y + 112);
-        self.start.set_position(20, format_y + 134);
-        self.end.set_position(276, format_y + 134);
-        self.range_hint.set_position(20, format_y + 169);
-        self.folder_label.set_position(20, output_y);
-        self.folder.set_position(20, output_y + 23);
+        self.quality_label.set_position(24, format_y);
+        self.quality.set_position(24, format_y + 22);
+        self.trim_button.set_position(24, format_y + 68);
+        self.start_label.set_position(24, format_y + 112);
+        self.end_label.set_position(274, format_y + 112);
+        self.start.set_position(24, format_y + 134);
+        self.end.set_position(274, format_y + 134);
+        self.range_hint.set_position(24, format_y + 174);
+        self.folder_label.set_position(24, output_y);
+        self.folder.set_position(24, output_y + 23);
         self.browse_button.set_position(437, output_y + 23);
-        self.go.set_position(20, action_y);
-        self.progress.set_position(20, action_y + 15);
-        self.cancel_button.set_position(430, action_y);
-        self.status.set_position(20, action_y + 48);
-        self.retry_button.set_position(20, result_y);
-        self.open_file_button.set_position(20, result_y);
-        self.open_folder_button.set_position(137, result_y);
+        self.go.set_position(24, action_y);
+        self.progress.set_position(24, action_y + 15);
+        self.cancel_button.set_position(426, action_y);
+        self.status.set_position(24, action_y + 48);
+        self.retry_button.set_position(24, result_y);
+        self.open_file_button.set_position(24, result_y);
+        self.open_folder_button.set_position(141, result_y);
         let height = if main {
             result_y
                 + if !busy && (has_result || retry) {
